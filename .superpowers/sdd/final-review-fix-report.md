@@ -87,3 +87,58 @@ Result: focused `32 passed, 3 warnings`; full suite `91 passed, 14 warnings`.
 - Pillow emits existing `mode`-parameter deprecation warnings (removal scheduled for Pillow 13); unrelated to these fixes.
 - Qt emits an environment font-directory warning in some focused runs; tests remain functional offscreen.
 - GUI close may wait up to 10 seconds for a currently executing atomic file operation; this is deliberate to avoid unsafe `QThread` destruction.
+
+## Second final-review GUI lifecycle/state wave
+
+### Root causes and RED/GREEN evidence
+
+1. **Deleted worker/thread wrappers remained referenced** — `MainWindow` assigned each pair but never cleared it when `QThread.finished` fired, so later close handling could call methods on a C++ object already deleted by `deleteLater`.
+   - RED: `test_completed_real_thread_clears_references_before_window_close` failed because `_track_worker_thread` did not exist; the window retained the pair.
+   - GREEN: tracked pairs now install a `finished` callback, clear only when both identities still match, handle already-finished/deleted wrappers, and `closeEvent` catches deleted-wrapper `RuntimeError`. A real QThread finishes, deferred cleanup is processed, and the window closes without error. A separate stale-pair test proves an old completion cannot clear a newer job.
+2. **Output changes left stale discovery/approval** — output text changes only refreshed button state and `_choose_output` did not rescan.
+   - RED: choosing a nested output left its restored PNG in `discovered_files` and retained approved state.
+   - GREEN: output changes rescan the current input with `excluded_subtree`, repopulate representatives, and invalidate approval. The regression starts with recursive discovery containing the nested restored file and proves it is removed after output selection.
+3. **Editable folder fields bypassed state transitions** — users could type paths without chooser/drop discovery logic.
+   - RED: both `QLineEdit` controls reported editable and accepted keyboard mutation.
+   - GREEN: both fields are read-only while `setText` remains usable by chooser/drop/tests. Input chooser and folder drop tests prove discovery refresh and approval invalidation.
+
+### Commands and results
+
+Focused RED:
+
+```powershell
+$env:QT_QPA_PLATFORM='offscreen'; .\.venv\Scripts\python.exe -m pytest -q tests/test_gui.py::test_completed_real_thread_clears_references_before_window_close tests/test_gui.py::test_output_choice_rescans_and_excludes_nested_outputs tests/test_gui.py::test_folder_line_edits_are_read_only_but_programmatic_updates_work tests/test_gui.py::test_input_choice_refreshes_discovery_and_invalidates_approval
+```
+
+Result: `3 failed, 1 passed` for the three missing behaviors.
+
+Initial focused aggregate after implementation:
+
+```powershell
+$env:QT_QPA_PLATFORM='offscreen'; .\.venv\Scripts\python.exe -m pytest -q tests/test_gui.py tests/test_workers.py tests/test_scanner.py
+```
+
+Result: `38 passed, 2 teardown errors`; the new stale-completion test intentionally installed non-Qt sentinels but failed to reset them before pytest-qt closed the fixture. This was test isolation, not production behavior; the test now restores the window references.
+
+Focused GREEN (same aggregate command): `39 passed`.
+
+Full fresh verification:
+
+```powershell
+$env:QT_QPA_PLATFORM='offscreen'; .\.venv\Scripts\python.exe -m pytest -q
+```
+
+Result: `97 passed, 14 warnings`.
+
+### Files changed
+
+- `src/artwork_restorer/gui.py`
+- `tests/test_gui.py`
+- `.superpowers/sdd/final-review-fix-report.md`
+
+### Self-review and warnings
+
+- Completion cleanup uses pair identity checks, so an old thread cannot erase a newly started worker/thread pair.
+- Close handling never force-quits a worker and tolerates underlying Qt object deletion.
+- Output `textChanged` is safe for programmatic helpers and is now the single rescan path used by output selection.
+- Existing warnings remain Pillow `mode` deprecations only; no new warnings were introduced.

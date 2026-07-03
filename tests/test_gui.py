@@ -7,6 +7,7 @@ from PySide6.QtGui import QColor
 from PIL import Image
 
 from artwork_restorer.gui import MainWindow, UiState
+from artwork_restorer.workers import PreviewWorker, start_worker_thread
 from artwork_restorer.config import save_config
 from artwork_restorer.models import (BatchSummary, FileJob, Outcome, ProcessingResult,
                                      ProcessingSettings, UpscaleMode)
@@ -216,3 +217,66 @@ def test_close_during_active_batch_cancels_and_waits(window):
     window._worker, window._thread, window.state = worker, thread, UiState.BATCH_RUNNING
     window.closeEvent(event)
     assert worker.cancelled and event.accepted and thread.timeout > 0
+
+
+def test_completed_real_thread_clears_references_before_window_close(qtbot, window, tmp_path):
+    source = tmp_path / "source.png"
+    Image.new("RGBA", (2, 2), "red").save(source)
+    worker = PreviewWorker(source, ProcessingSettings(), renderer=lambda *_: _preview_result())
+    thread = start_worker_thread(worker)
+    window._track_worker_thread(worker, thread)
+    with qtbot.waitSignal(thread.finished, timeout=2000):
+        pass
+    qtbot.waitUntil(lambda: window._thread is None and window._worker is None)
+    window.close()  # Deleted QObject wrappers must never be dereferenced here.
+
+
+def test_output_choice_rescans_and_excludes_nested_outputs(qtbot, window, tmp_path, monkeypatch):
+    source = tmp_path / "source.png"; source.write_bytes(b"x")
+    output = tmp_path / "restored"; output.mkdir(); restored = output / "source_restored.png"; restored.write_bytes(b"x")
+    window.input_edit.setText(str(tmp_path))
+    window.recursive_checkbox.setChecked(True)
+    assert set(window.discovered_files) == {source, restored}
+    window.accept_preview(_preview_result()); window.approve_preview()
+    monkeypatch.setattr("artwork_restorer.gui.QFileDialog.getExistingDirectory", lambda *_: str(output))
+    qtbot.mouseClick(window.output_button, Qt.MouseButton.LeftButton)
+    assert window.discovered_files == [source]
+    assert window.state is UiState.READY_TO_PREFLIGHT
+
+
+def test_folder_line_edits_are_read_only_but_programmatic_updates_work(qtbot, window, tmp_path):
+    assert window.input_edit.isReadOnly() and window.output_edit.isReadOnly()
+    window.input_edit.setText(str(tmp_path))
+    window.input_edit.setFocus(); qtbot.keyClicks(window.input_edit, "user-change")
+    assert window.input_edit.text() == str(tmp_path)
+
+
+def test_input_choice_refreshes_discovery_and_invalidates_approval(qtbot, window, tmp_path, monkeypatch):
+    source = tmp_path / "new.png"; source.write_bytes(b"x")
+    window.set_discovered_files([Path("old.png")]); window.accept_preview(_preview_result()); window.approve_preview()
+    monkeypatch.setattr("artwork_restorer.gui.QFileDialog.getExistingDirectory", lambda *_: str(tmp_path))
+    qtbot.mouseClick(window.input_button, Qt.MouseButton.LeftButton)
+    assert window.discovered_files == [source]
+    assert window.state is UiState.READY_TO_PREFLIGHT
+
+
+def test_old_thread_completion_cannot_clear_newer_job(window):
+    old_worker, old_thread, new_worker, new_thread = object(), object(), object(), object()
+    window._worker, window._thread = new_worker, new_thread
+    window._clear_completed_worker(old_worker, old_thread)
+    assert window._worker is new_worker and window._thread is new_thread
+    window._worker = window._thread = None
+
+
+def test_folder_drop_refreshes_discovery_and_invalidates_approval(window, tmp_path):
+    source = tmp_path / "dropped.png"; source.write_bytes(b"x")
+    window.set_discovered_files([Path("old.png")]); window.accept_preview(_preview_result()); window.approve_preview()
+    class Url:
+        def toLocalFile(self): return str(tmp_path)
+    class Mime:
+        def urls(self): return [Url()]
+    class Event:
+        def mimeData(self): return Mime()
+    window.dropEvent(Event())
+    assert window.discovered_files == [source]
+    assert window.state is UiState.READY_TO_PREFLIGHT

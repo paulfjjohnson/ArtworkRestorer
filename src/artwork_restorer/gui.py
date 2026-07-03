@@ -135,6 +135,7 @@ class MainWindow(QMainWindow):
         root = QWidget(); layout = QHBoxLayout(root)
         settings = QWidget(); form = QFormLayout(settings)
         self.input_edit = QLineEdit(); self.output_edit = QLineEdit()
+        self.input_edit.setReadOnly(True); self.output_edit.setReadOnly(True)
         self.input_button = QPushButton("Choose input folder")
         self.output_button = QPushButton("Choose output folder")
         form.addRow("Input folder", self._row(self.input_edit, self.input_button))
@@ -212,7 +213,7 @@ class MainWindow(QMainWindow):
         self.preset_combo.currentTextChanged.connect(self.load_preset)
         self.save_preset_button.clicked.connect(self.save_preset); self.delete_preset_button.clicked.connect(self.delete_preset)
         self.log_filter_combo.currentTextChanged.connect(self._filter_log)
-        self.open_output_button.clicked.connect(self.open_output_folder); self.output_edit.textChanged.connect(self._apply_state)
+        self.open_output_button.clicked.connect(self.open_output_folder); self.output_edit.textChanged.connect(self._output_changed)
 
     @staticmethod
     def _row(*widgets):
@@ -304,7 +305,7 @@ class MainWindow(QMainWindow):
         if not source: return
         self._preflight_fingerprint = self._fingerprint(); self.state = UiState.PREFLIGHT_RUNNING; self._apply_state()
         worker = PreviewWorker(source, self.settings()); worker.succeeded.connect(self.accept_preview); worker.failed.connect(self._worker_failed)
-        self._worker = worker; self._thread = start_worker_thread(worker)
+        self._track_worker_thread(worker, start_worker_thread(worker))
 
     def start_batch(self) -> None:
         if self.state is not UiState.APPROVED or self.approved_fingerprint != self._fingerprint():
@@ -318,7 +319,7 @@ class MainWindow(QMainWindow):
             self._worker_failed(f"Could not create processing log: {exc}"); return
         self.state = UiState.BATCH_RUNNING; self._apply_state(); self.progress_bar.setRange(0, len(jobs))
         worker = BatchWorker(jobs, self.settings()); worker.progress.connect(self._batch_progress); worker.succeeded.connect(self._batch_complete)
-        worker.failed.connect(self._worker_failed); self._worker = worker; self._thread = start_worker_thread(worker)
+        worker.failed.connect(self._worker_failed); self._track_worker_thread(worker, start_worker_thread(worker))
 
     def cancel_batch(self):
         if isinstance(self._worker, BatchWorker): self._worker.cancel(); self.cancel_button.setEnabled(False)
@@ -362,11 +363,43 @@ class MainWindow(QMainWindow):
             output = Path(self.output_edit.text()) if self.output_edit.text() else None
             self.set_discovered_files(discover_images(root, checked, excluded_subtree=output))
 
+    def _output_changed(self, *_):
+        root = Path(self.input_edit.text())
+        if root.is_dir():
+            output = Path(self.output_edit.text()) if self.output_edit.text() else None
+            self.set_discovered_files(discover_images(root, self.recursive_checkbox.isChecked(), excluded_subtree=output))
+        else:
+            self.invalidate_approval()
+        self._apply_state()
+
+    def _track_worker_thread(self, worker, thread):
+        self._worker, self._thread = worker, thread
+        thread.finished.connect(lambda: self._clear_completed_worker(worker, thread))
+        try:
+            if not thread.isRunning():
+                self._clear_completed_worker(worker, thread)
+        except RuntimeError:
+            self._clear_completed_worker(worker, thread)
+
+    def _clear_completed_worker(self, worker, thread):
+        if self._worker is worker and self._thread is thread:
+            self._worker = None; self._thread = None
+
     def closeEvent(self, event):
-        if self._thread is not None and self._thread.isRunning():
+        thread = self._thread
+        try:
+            running = thread is not None and thread.isRunning()
+        except RuntimeError:  # Qt may already have deleted the underlying QObject.
+            if self._thread is thread: self._thread = None; self._worker = None
+            running = False
+        if running:
             if self.state is UiState.BATCH_RUNNING and hasattr(self._worker, "cancel"):
                 self._worker.cancel()
-            if not self._thread.wait(10000):
+            try:
+                stopped = thread.wait(10000)
+            except RuntimeError:
+                stopped = True
+            if not stopped:
                 event.ignore(); return
         self._close_session_logger(); event.accept()
 
