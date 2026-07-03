@@ -21,9 +21,13 @@ def _control(value: int) -> float:
     return min(max(float(value), 0.0), 100.0) / 100.0
 
 
-def _odd_kernel(value: int, maximum: int = 7) -> int:
-    strength = _control(value)
-    return 1 if strength == 0 else 3 + 2 * int(strength * ((maximum - 3) // 2))
+def _kernel_for_control(value: int, validated_maximum: int, maximum_kernel: int = 7) -> int:
+    """Map a validated control range onto bounded odd morphology kernels."""
+    if value <= 0:
+        return 1
+    strength = min(float(value), float(validated_maximum)) / validated_maximum
+    steps = (maximum_kernel - 3) // 2
+    return 3 + 2 * min(int(strength * steps + 0.5), steps)
 
 
 def clean_alpha(alpha: np.ndarray, edge_cleanup: int, halo_removal: int) -> np.ndarray:
@@ -35,11 +39,13 @@ def clean_alpha(alpha: np.ndarray, edge_cleanup: int, halo_removal: int) -> np.n
 
     cleaned = alpha.copy()
     if edge_cleanup > 0:
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (_odd_kernel(edge_cleanup),) * 2)
+        size = _kernel_for_control(edge_cleanup, 25)
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))
         cleaned = cv2.morphologyEx(cleaned, cv2.MORPH_OPEN, kernel)
         cleaned = cv2.morphologyEx(cleaned, cv2.MORPH_CLOSE, kernel)
     if halo_removal > 0:
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (_odd_kernel(halo_removal, 5),) * 2)
+        size = _kernel_for_control(halo_removal, 20)
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))
         cleaned = cv2.erode(cleaned, kernel, iterations=1)
     return cv2.GaussianBlur(cleaned, (3, 3), 0.5)
 
