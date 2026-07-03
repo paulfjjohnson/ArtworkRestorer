@@ -4,3 +4,9 @@ __pycache__/
 *.pyc
 .worktrees/
 .superpowers/
+build/
+dist/
+*.spec.bak
+logs/
+output/
+models/
