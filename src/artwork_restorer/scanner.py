@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from .config import valid_suffix
 from .models import FileJob, OverwritePolicy, ProcessingSettings
 
 
@@ -25,6 +26,9 @@ def plan_jobs(
 ) -> list[FileJob]:
     input_root = Path(input_root)
     output_root = Path(output_root)
+    if not valid_suffix(settings.suffix):
+        raise ValueError(f"Invalid output suffix: {settings.suffix!r}")
+    resolved_output_root = output_root.resolve()
     reserved: set[str] = set()
     jobs: list[FileJob] = []
     for source_value in files:
@@ -32,6 +36,8 @@ def plan_jobs(
         relative = source.relative_to(input_root)
         parent = relative.parent if settings.preserve_structure else Path()
         base = output_root / parent / f"{source.stem}{settings.suffix}.png"
+        if not base.resolve().is_relative_to(resolved_output_root):
+            raise ValueError(f"Planned destination escapes output root: {base}")
         destination = base
         if settings.overwrite is OverwritePolicy.APPEND_NUMBER:
             number = 2
@@ -40,6 +46,8 @@ def plan_jobs(
                 number += 1
         source_key = str(source.resolve()).casefold()
         destination_key = str(destination.resolve()).casefold()
+        if not destination.resolve().is_relative_to(resolved_output_root):
+            raise ValueError(f"Planned destination escapes output root: {destination}")
         if source_key == destination_key:
             raise ValueError(f"Output destination cannot equal source path: {source}")
         reserved.add(destination_key)

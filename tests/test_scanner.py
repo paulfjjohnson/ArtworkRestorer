@@ -56,3 +56,25 @@ def test_plan_jobs_rejects_source_as_destination(tmp_path):
     source = tmp_path / "art.png"
     with pytest.raises(ValueError, match="source"):
         plan_jobs(tmp_path, tmp_path, [source], ProcessingSettings(suffix=""))
+
+
+def test_plan_jobs_rejects_suffix_that_escapes_output_root(tmp_path):
+    source = tmp_path / "in" / "art.jpg"
+    settings = ProcessingSettings(suffix="/../../escaped")
+    with pytest.raises(ValueError, match="suffix"):
+        plan_jobs(tmp_path / "in", tmp_path / "out", [source], settings)
+
+
+def test_plan_jobs_rejects_separator_in_direct_settings_suffix(tmp_path):
+    source = tmp_path / "in" / "art.jpg"
+    with pytest.raises(ValueError, match="suffix"):
+        plan_jobs(
+            tmp_path / "in", tmp_path / "out", [source],
+            ProcessingSettings(suffix=r"bad\folder"),
+        )
+
+
+def test_plan_jobs_rejects_relative_source_path_traversal(tmp_path):
+    source = tmp_path / "in" / ".." / "outside.jpg"
+    with pytest.raises(ValueError, match="output root"):
+        plan_jobs(tmp_path / "in", tmp_path / "out", [source], ProcessingSettings())

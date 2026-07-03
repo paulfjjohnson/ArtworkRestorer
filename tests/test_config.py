@@ -42,6 +42,13 @@ def test_config_converts_enums_color_and_applies_strict_clamps(tmp_path):
     assert loaded.sharpen == 20
 
 
+@pytest.mark.parametrize("suffix", ["../escape", r"bad\\name", "bad/name"])
+def test_invalid_suffix_filename_fragments_fall_back(tmp_path, suffix):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"suffix": suffix}), encoding="utf-8")
+    assert load_config(path).suffix == "_restored"
+
+
 def test_save_config_is_atomic(tmp_path):
     path = tmp_path / "config.json"
     save_config(path, ProcessingSettings())

@@ -19,6 +19,16 @@ _INT_FIELDS = {
     "edge_cleanup", "halo_removal", "artifact_reduction", "denoise",
     "sharpen", "contrast", "color_tolerance",
 }
+_FORBIDDEN_SUFFIX_CHARACTERS = frozenset('<>:"/\\|?*')
+
+
+def valid_suffix(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and ".." not in value
+        and not any(character in _FORBIDDEN_SUFFIX_CHARACTERS for character in value)
+        and not any(ord(character) < 32 for character in value)
+    )
 
 
 def settings_to_dict(settings: ProcessingSettings) -> dict[str, Any]:
@@ -61,7 +71,7 @@ def _settings_from_mapping(payload: object) -> ProcessingSettings:
                     continue
                 candidate = tuple(candidate)
             elif name == "suffix":
-                if not isinstance(candidate, str):
+                if not valid_suffix(candidate):
                     continue
             values[name] = candidate
         except (TypeError, ValueError):
