@@ -1,0 +1,17 @@
+{
+  "background_mode": "automatic",
+  "strict": true,
+  "edge_cleanup": 10,
+  "halo_removal": 5,
+  "artifact_reduction": 0,
+  "denoise": 0,
+  "sharpen": 0,
+  "contrast": 0,
+  "solid_color": [255, 255, 255],
+  "color_tolerance": 24,
+  "upscale": "none",
+  "suffix": "_restored",
+  "overwrite": "skip",
+  "recursive": false,
+  "preserve_structure": true
+}

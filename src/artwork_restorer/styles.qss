@@ -1,0 +1,14 @@
+QWidget { background: #121212; color: #F1F1F1; font-size: 13px; }
+QMainWindow, QScrollArea { background: #0B0B0B; border: none; }
+QLineEdit, QComboBox, QTextEdit { background: #202020; border: 1px solid #666666; border-radius: 3px; padding: 7px; selection-background-color: #D8A85F; selection-color: #101010; }
+QPushButton { background: #292929; border: 1px solid #D8A85F; border-radius: 3px; padding: 7px 12px; color: #F4E4C7; }
+QPushButton:hover { background: #3A3021; }
+QPushButton:focus, QLineEdit:focus, QComboBox:focus, QSlider:focus { border: 2px solid #FFD58C; }
+QPushButton:disabled { color: #999999; border-color: #666666; background: #242424; }
+QPushButton#primary { background: #D8A85F; color: #101010; font-weight: 600; }
+QCheckBox { spacing: 8px; }
+QProgressBar { border: 1px solid #666666; background: #202020; text-align: center; min-height: 22px; }
+QProgressBar::chunk { background: #D8A85F; }
+QSlider::groove:horizontal { height: 6px; background: #454545; }
+QSlider::handle:horizontal { width: 18px; margin: -7px 0; border-radius: 9px; background: #D8A85F; }
+QLabel#previewPane { border: 1px solid #5D5D5D; background-color: #1A1A1A; color: #CCCCCC; }

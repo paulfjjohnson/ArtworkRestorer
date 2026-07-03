@@ -1,0 +1,10 @@
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+
+[project]
+name = "artwork-restorer"
+version = "0.1.0"
+
+[project.scripts]
+artwork-restorer = "artwork_restorer.main:main"
+artwork-restorer-cli = "artwork_restorer.cli:entrypoint"
