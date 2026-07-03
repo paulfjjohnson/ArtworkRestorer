@@ -4,17 +4,18 @@ from __future__ import annotations
 
 from dataclasses import fields
 from enum import Enum, auto
+import os
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, Qt
 from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
-    QLineEdit, QMainWindow, QProgressBar, QPushButton, QScrollArea, QSlider,
+    QInputDialog, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSlider,
     QSplitter, QStackedWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 
-from .config import load_config, settings_to_dict
+from .config import load_config, PresetStore, settings_to_dict
 from .models import BackgroundMode, Outcome, OverwritePolicy, ProcessingSettings, UpscaleMode
 from .scanner import discover_images, plan_jobs
 from .workers import BatchWorker, PreviewWorker, start_worker_thread
@@ -116,6 +117,8 @@ class MainWindow(QMainWindow):
         self._thread = None
         self._worker = None
         self._updating_controls = False
+        self._log_entries = []
+        self.preset_store = PresetStore(self.presets_path)
         self.setWindowTitle("ArtworkRestorer")
         self.resize(1280, 820)
         self.setAcceptDrops(True)
@@ -164,7 +167,7 @@ class MainWindow(QMainWindow):
         for policy in OverwritePolicy: self.overwrite_combo.addItem(policy.value.replace("_", " ").title(), policy)
         form.addRow("Upscale", self.upscale_combo); form.addRow("Output suffix", self.suffix_edit)
         form.addRow("Existing output", self.overwrite_combo)
-        self.preset_combo = QComboBox(); self.preset_combo.addItems(["Strict Production", "Gentle Cleanup"])
+        self.preset_combo = QComboBox(); self.preset_combo.addItems(self.preset_store.names())
         self.save_preset_button = QPushButton("Save preset"); self.delete_preset_button = QPushButton("Delete preset")
         form.addRow("Preset", self.preset_combo); form.addRow(self._row(self.save_preset_button, self.delete_preset_button))
         scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setWidget(settings); scroll.setMinimumWidth(390)
@@ -204,6 +207,10 @@ class MainWindow(QMainWindow):
         self.fit_button.clicked.connect(self._fit_previews); self.actual_button.clicked.connect(self._actual_previews)
         self.zoom_slider.valueChanged.connect(self._zoom_previews)
         self.comparison_combo.currentIndexChanged.connect(self._comparison_changed)
+        self.preset_combo.currentTextChanged.connect(self.load_preset)
+        self.save_preset_button.clicked.connect(self.save_preset); self.delete_preset_button.clicked.connect(self.delete_preset)
+        self.log_filter_combo.currentTextChanged.connect(self._filter_log)
+        self.open_output_button.clicked.connect(self.open_output_folder); self.output_edit.textChanged.connect(self._apply_state)
 
     @staticmethod
     def _row(*widgets):
@@ -319,10 +326,16 @@ class MainWindow(QMainWindow):
             f"Succeeded {counts[Outcome.SUCCESS]}  Failed {counts[Outcome.FAILED]}  "
             f"Skipped {counts[Outcome.SKIPPED]}  Cancelled {counts[Outcome.CANCELLED]}  Flagged {summary.flagged}"
         )
+        self._log_entries.clear()
         for result in summary.results:
             detail = result.error or "; ".join(result.warnings)
-            self.log_view.append(f"{result.outcome.value.title()}: {result.job.source.name}" + (f" — {detail}" if detail else ""))
+            message = f"{result.outcome.value.title()}: {result.job.source.name}" + (f" — {detail}" if detail else "")
+            level = "error" if result.outcome is Outcome.FAILED else "warning" if result.warnings else "info"
+            self._log_entries.append((level, message))
+        self._filter_log()
         self.state = UiState.COMPLETE; self._apply_state()
+        self.completion_dialog = QMessageBox(QMessageBox.Icon.Information, "Batch Complete", self.outcome_label.text(), parent=self)
+        self.completion_dialog.show()
     def _worker_failed(self, message): self.log_view.append(f"Error: {message}"); self.state = UiState.READY_TO_PREFLIGHT if self.discovered_files else UiState.EMPTY; self._apply_state()
 
     def _apply_state(self):
@@ -336,6 +349,34 @@ class MainWindow(QMainWindow):
     def _choose_output(self):
         path = QFileDialog.getExistingDirectory(self, "Choose output folder")
         if path: self.output_edit.setText(path); self._apply_state()
+    def save_preset(self):
+        name, accepted = QInputDialog.getText(self, "Save Preset", "Preset name")
+        if not accepted: return
+        try: self.preset_store.save(name, self.settings())
+        except ValueError as exc: QMessageBox.warning(self, "Preset", str(exc)); return
+        name = name.strip()
+        if self.preset_combo.findText(name) < 0: self.preset_combo.addItem(name)
+        self.preset_combo.setCurrentText(name)
+    def load_preset(self, name):
+        if not name: return
+        try: value = self.preset_store.get(name)
+        except KeyError: return
+        self.set_settings(value); self.invalidate_approval()
+    def delete_preset(self):
+        name = self.preset_combo.currentText()
+        if name in self.preset_store.BUILTINS:
+            QMessageBox.warning(self, "Preset", "Built-in presets cannot be deleted."); return
+        if QMessageBox.question(self, "Delete Preset", f"Delete '{name}'?") != QMessageBox.StandardButton.Yes: return
+        try: self.preset_store.delete(name)
+        except (KeyError, ValueError) as exc: QMessageBox.warning(self, "Preset", str(exc)); return
+        self.preset_combo.removeItem(self.preset_combo.findText(name))
+    def _filter_log(self, *_):
+        selected = self.log_filter_combo.currentText()
+        allowed = {"Warnings": {"warning"}, "Errors": {"error"}}.get(selected, {"info", "warning", "error"})
+        self.log_view.setPlainText("\n".join(message for level, message in self._log_entries if level in allowed))
+    def open_output_folder(self):
+        path = Path(self.output_edit.text()).expanduser().resolve()
+        if path.is_dir(): os.startfile(str(path))
     def _fit_previews(self): self.source_preview.fit(); self.result_preview.fit()
     def _actual_previews(self): self.source_preview.actual_size(); self.result_preview.actual_size()
     def _zoom_previews(self, percent): self.source_preview.zoom(percent); self.result_preview.zoom(percent)

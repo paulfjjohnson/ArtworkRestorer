@@ -134,3 +134,47 @@ def test_batch_summary_updates_counts_and_log(window):
     assert "Cancelled 1" in window.outcome_label.text()
     assert "Flagged 1" in window.outcome_label.text()
     assert "review" in window.log_view.toPlainText()
+
+
+def test_open_output_starts_disabled_and_uses_windows_startfile(window, tmp_path, monkeypatch):
+    assert not window.open_output_button.isEnabled()
+    window.output_edit.setText(str(tmp_path))
+    window._apply_state()
+    opened = []
+    monkeypatch.setattr("artwork_restorer.gui.os.startfile", lambda path: opened.append(path))
+    window.open_output_folder()
+    assert opened == [str(tmp_path.resolve())]
+
+
+def test_builtin_preset_cannot_be_deleted(window, monkeypatch):
+    warned = []
+    monkeypatch.setattr("artwork_restorer.gui.QMessageBox.warning", lambda *args: warned.append(args))
+    window.preset_combo.setCurrentText("Strict Production")
+    window.delete_preset()
+    assert "Strict Production" in [window.preset_combo.itemText(i) for i in range(window.preset_combo.count())]
+    assert warned
+
+
+def test_user_preset_round_trip(window, monkeypatch):
+    monkeypatch.setattr("artwork_restorer.gui.QInputDialog.getText", lambda *args: ("My Cleanup", True))
+    window.strict_checkbox.setChecked(False)
+    window.sharpen_slider.setValue(37)
+    window.save_preset()
+    window.sharpen_slider.setValue(2)
+    window.preset_combo.setCurrentText("Gentle Cleanup")
+    window.preset_combo.setCurrentText("My Cleanup")
+    assert window.sharpen_slider.value() == 37
+
+
+def test_completion_dialog_and_log_filter(window, monkeypatch):
+    job = FileJob(Path("a.png"), Path("out.png"), Path("a.png"))
+    window._batch_complete(BatchSummary((
+        ProcessingResult(job, Outcome.SUCCESS, 0, warnings=("review",)),
+        ProcessingResult(job, Outcome.FAILED, 0, error="bad"),
+        ProcessingResult(job, Outcome.SKIPPED, 0),
+        ProcessingResult(job, Outcome.CANCELLED, 0),
+    )))
+    assert window.completion_dialog.isVisible()
+    assert all(word in window.completion_dialog.text() for word in ("Succeeded 1", "Failed 1", "Skipped 1", "Cancelled 1", "Flagged 1"))
+    window.log_filter_combo.setCurrentText("Errors")
+    assert "bad" in window.log_view.toPlainText() and "review" not in window.log_view.toPlainText()
