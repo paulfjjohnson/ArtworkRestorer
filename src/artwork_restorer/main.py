@@ -1,7 +1,7 @@
 """Desktop application entry point."""
 import sys
 from PySide6.QtWidgets import QApplication
-from .gui import MainWindow
+from artwork_restorer.gui import MainWindow
 
 
 def main() -> int:
