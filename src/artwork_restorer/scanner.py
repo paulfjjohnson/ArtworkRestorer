@@ -1,0 +1,47 @@
+"""Supported-image discovery and deterministic output planning."""
+
+from pathlib import Path
+
+from .models import FileJob, OverwritePolicy, ProcessingSettings
+
+
+SUPPORTED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+
+
+def discover_images(root: Path, recursive: bool) -> list[Path]:
+    root = Path(root)
+    iterator = root.rglob("*") if recursive else root.iterdir()
+    return sorted(
+        (path for path in iterator if path.is_file() and path.suffix.lower() in SUPPORTED_EXTENSIONS),
+        key=lambda path: str(path).casefold(),
+    )
+
+
+def plan_jobs(
+    input_root: Path,
+    output_root: Path,
+    files: list[Path],
+    settings: ProcessingSettings,
+) -> list[FileJob]:
+    input_root = Path(input_root)
+    output_root = Path(output_root)
+    reserved: set[str] = set()
+    jobs: list[FileJob] = []
+    for source_value in files:
+        source = Path(source_value)
+        relative = source.relative_to(input_root)
+        parent = relative.parent if settings.preserve_structure else Path()
+        base = output_root / parent / f"{source.stem}{settings.suffix}.png"
+        destination = base
+        if settings.overwrite is OverwritePolicy.APPEND_NUMBER:
+            number = 2
+            while destination.exists() or str(destination.resolve()).casefold() in reserved:
+                destination = base.with_name(f"{base.stem}_{number}.png")
+                number += 1
+        source_key = str(source.resolve()).casefold()
+        destination_key = str(destination.resolve()).casefold()
+        if source_key == destination_key:
+            raise ValueError(f"Output destination cannot equal source path: {source}")
+        reserved.add(destination_key)
+        jobs.append(FileJob(source=source, destination=destination, relative_path=relative))
+    return jobs
