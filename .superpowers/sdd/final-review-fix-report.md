@@ -142,3 +142,44 @@ Result: `97 passed, 14 warnings`.
 - Close handling never force-quits a worker and tolerates underlying Qt object deletion.
 - Output `textChanged` is safe for programmatic helpers and is now the single rescan path used by output selection.
 - Existing warnings remain Pillow `mode` deprecations only; no new warnings were introduced.
+
+## Final run-defining control lock
+
+### Root cause and RED/GREEN evidence
+
+`_apply_state` previously managed only action buttons. During `PREFLIGHT_RUNNING` and `BATCH_RUNNING`, folder selectors, presets, representative selection, and processing controls remained interactive; drag/drop also bypassed widget enablement entirely.
+
+- RED command:
+
+```powershell
+$env:QT_QPA_PLATFORM='offscreen'; .\.venv\Scripts\python.exe -m pytest -q tests/test_gui.py::test_run_defining_controls_lock_during_preflight_and_batch
+```
+
+Result: `1 failed`; `_run_defining_controls` was absent and controls were not centrally locked.
+
+- GREEN: the central control tuple now includes input/output fields and browse buttons, preset selector/actions, representative, recursion/structure, background/solid/tolerance, strict, every cleanup slider, upscale, suffix, and overwrite. `_apply_state` disables the tuple in both running states and restores it otherwise. Drag-enter/drop explicitly ignore folder mutation while running. Cancel remains enabled only in `BATCH_RUNNING`; Open Output continues to use the read-only output path.
+
+Focused GUI verification:
+
+```powershell
+$env:QT_QPA_PLATFORM='offscreen'; .\.venv\Scripts\python.exe -m pytest -q tests/test_gui.py
+```
+
+Result: `24 passed`.
+
+The first full run produced `1 failed, 97 passed`: the tiny real-thread lifecycle test emitted `finished` before its `waitSignal` subscription. The regression was made timing-safe by polling the observable cleared-reference outcome while Qt processes deferred events.
+
+Final fresh focused + full verification:
+
+```powershell
+$env:QT_QPA_PLATFORM='offscreen'; .\.venv\Scripts\python.exe -m pytest -q tests/test_gui.py; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; .\.venv\Scripts\python.exe -m pytest -q
+```
+
+Result: focused `24 passed`; full `98 passed, 14 warnings`.
+
+### Files changed and concerns
+
+- `src/artwork_restorer/gui.py`
+- `tests/test_gui.py`
+- `.superpowers/sdd/final-review-fix-report.md`
+- Warnings are the existing Pillow `mode` deprecations only.

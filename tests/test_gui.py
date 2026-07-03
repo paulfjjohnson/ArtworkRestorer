@@ -225,9 +225,9 @@ def test_completed_real_thread_clears_references_before_window_close(qtbot, wind
     worker = PreviewWorker(source, ProcessingSettings(), renderer=lambda *_: _preview_result())
     thread = start_worker_thread(worker)
     window._track_worker_thread(worker, thread)
-    with qtbot.waitSignal(thread.finished, timeout=2000):
-        pass
-    qtbot.waitUntil(lambda: window._thread is None and window._worker is None)
+    # The tiny real worker may finish before waitSignal can subscribe, so poll
+    # the observable cleanup outcome while processing Qt's deferred events.
+    qtbot.waitUntil(lambda: window._thread is None and window._worker is None, timeout=2000)
     window.close()  # Deleted QObject wrappers must never be dereferenced here.
 
 
@@ -280,3 +280,34 @@ def test_folder_drop_refreshes_discovery_and_invalidates_approval(window, tmp_pa
     window.dropEvent(Event())
     assert window.discovered_files == [source]
     assert window.state is UiState.READY_TO_PREFLIGHT
+
+
+def test_run_defining_controls_lock_during_preflight_and_batch(qtbot, window, tmp_path):
+    source = tmp_path / "source.png"; source.write_bytes(b"x")
+    other = tmp_path / "other"; other.mkdir(); (other / "other.png").write_bytes(b"x")
+    window.input_edit.setText(str(tmp_path)); window.set_discovered_files([source])
+    controls = window._run_defining_controls()
+    original_recursive = window.recursive_checkbox.isChecked()
+    original_input = window.input_edit.text()
+
+    class Url:
+        def toLocalFile(self): return str(other)
+    class Mime:
+        def urls(self): return [Url()]
+    class Event:
+        ignored = False
+        def mimeData(self): return Mime()
+        def ignore(self): self.ignored = True
+
+    for active_state in (UiState.PREFLIGHT_RUNNING, UiState.BATCH_RUNNING):
+        window.state = active_state; window._apply_state()
+        assert controls and all(not control.isEnabled() for control in controls)
+        qtbot.mouseClick(window.recursive_checkbox, Qt.MouseButton.LeftButton)
+        event = Event(); window.dropEvent(event)
+        assert window.recursive_checkbox.isChecked() == original_recursive
+        assert window.input_edit.text() == original_input
+        assert event.ignored
+        assert window.cancel_button.isEnabled() is (active_state is UiState.BATCH_RUNNING)
+
+    window.state = UiState.READY_TO_PREFLIGHT; window._apply_state()
+    assert all(control.isEnabled() for control in controls)

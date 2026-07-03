@@ -348,6 +348,17 @@ class MainWindow(QMainWindow):
         self.completion_dialog.show()
     def _worker_failed(self, message): self._close_session_logger(); self.log_view.append(f"Error: {message}"); self.state = UiState.READY_TO_PREFLIGHT if self.discovered_files else UiState.EMPTY; self._apply_state()
 
+    def _run_defining_controls(self):
+        return (
+            self.input_edit, self.input_button, self.output_edit, self.output_button,
+            self.preset_combo, self.save_preset_button, self.delete_preset_button,
+            self.representative_combo, self.recursive_checkbox, self.preserve_structure_checkbox,
+            self.background_combo, self.solid_color_edit, self.tolerance_slider,
+            self.strict_checkbox, self.edge_cleanup_slider, self.halo_removal_slider,
+            self.artifact_reduction_slider, self.denoise_slider, self.sharpen_slider,
+            self.contrast_slider, self.upscale_combo, self.suffix_edit, self.overwrite_combo,
+        )
+
     def _start_session_logger(self):
         self._close_session_logger()
         self._session_logger = SessionLogger(Path(self.output_edit.text()), self.settings())
@@ -404,7 +415,10 @@ class MainWindow(QMainWindow):
         self._close_session_logger(); event.accept()
 
     def _apply_state(self):
-        state = self.state; self.preflight_button.setEnabled(state in (UiState.READY_TO_PREFLIGHT, UiState.READY_TO_APPROVE, UiState.APPROVED, UiState.COMPLETE))
+        state = self.state
+        running = state in (UiState.PREFLIGHT_RUNNING, UiState.BATCH_RUNNING)
+        for control in self._run_defining_controls(): control.setEnabled(not running)
+        self.preflight_button.setEnabled(state in (UiState.READY_TO_PREFLIGHT, UiState.READY_TO_APPROVE, UiState.APPROVED, UiState.COMPLETE))
         self.approve_button.setEnabled(state is UiState.READY_TO_APPROVE); self.start_button.setEnabled(state is UiState.APPROVED)
         self.cancel_button.setEnabled(state is UiState.BATCH_RUNNING); self.open_output_button.setEnabled(bool(self.output_edit.text()) and Path(self.output_edit.text()).is_dir())
 
@@ -453,8 +467,12 @@ class MainWindow(QMainWindow):
             self.comparison_mode = "side_by_side"; self.source_preview.show()
             if self.preview_result is not None: self.result_preview.set_png(self.preview_result.png_bytes)
     def dragEnterEvent(self, event: QDragEnterEvent):
+        if self.state in (UiState.PREFLIGHT_RUNNING, UiState.BATCH_RUNNING):
+            event.ignore(); return
         if event.mimeData().hasUrls() and any(Path(url.toLocalFile()).is_dir() for url in event.mimeData().urls()): event.acceptProposedAction()
     def dropEvent(self, event: QDropEvent):
+        if self.state in (UiState.PREFLIGHT_RUNNING, UiState.BATCH_RUNNING):
+            event.ignore(); return
         for url in event.mimeData().urls():
             path = Path(url.toLocalFile())
             if path.is_dir(): self.input_edit.setText(str(path)); self.set_discovered_files(discover_images(path, self.recursive_checkbox.isChecked(), excluded_subtree=Path(self.output_edit.text()) if self.output_edit.text() else None)); break
