@@ -1,15 +1,24 @@
 from pathlib import Path
+from io import BytesIO
 
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
+from PIL import Image
 
 from artwork_restorer.gui import MainWindow, UiState
-from artwork_restorer.models import ProcessingSettings
+from artwork_restorer.config import save_config
+from artwork_restorer.models import (BatchSummary, FileJob, Outcome, ProcessingResult,
+                                     ProcessingSettings, UpscaleMode)
 from artwork_restorer.processor import PreviewResult
 
 
 def _preview_result():
-    return PreviewResult(b"not-an-image", b"not-an-image", (10, 10), (20, 20))
+    def png(color):
+        stream = BytesIO()
+        Image.new("RGBA", (16, 12), color).save(stream, "PNG")
+        return stream.getvalue()
+    return PreviewResult(png((255, 0, 0, 0)), png((0, 0, 255, 128)), (16, 12), (16, 12))
 
 
 @pytest.fixture
@@ -64,3 +73,64 @@ def test_primary_buttons_have_accessible_minimum_height(window):
     assert window.preflight_button.minimumHeight() >= 44
     assert window.approve_button.minimumHeight() >= 44
     assert window.start_button.minimumHeight() >= 44
+
+
+def test_stale_preflight_result_is_rejected_when_settings_change(window):
+    window.set_discovered_files([Path("sample.png")])
+    window.state = UiState.PREFLIGHT_RUNNING
+    window._preflight_fingerprint = window._fingerprint()
+    window.sharpen_slider.setValue(window.sharpen_slider.value() + 1)
+    window.accept_preview(_preview_result())
+    assert window.state is UiState.READY_TO_PREFLIGHT
+    assert window.preview_result is None
+    assert "stale" in window.log_view.toPlainText().lower()
+
+
+def test_initial_strict_config_clamps_displayed_learned_upscale(qtbot, tmp_path):
+    config = tmp_path / "config.json"
+    save_config(config, ProcessingSettings(strict=True, upscale=UpscaleMode.REALESRGAN_4X))
+    value = MainWindow(config_path=config, presets_path=tmp_path / "presets.json")
+    qtbot.addWidget(value)
+    assert value.upscale_combo.currentData() == UpscaleMode.LANCZOS_4X
+    for index in range(value.upscale_combo.count()):
+        if value.upscale_combo.itemData(index) in (UpscaleMode.REALESRGAN_2X, UpscaleMode.REALESRGAN_4X):
+            assert not value.upscale_combo.model().item(index).isEnabled()
+
+
+def test_preview_checkerboard_and_zoom_are_rendered(window):
+    window.accept_preview(_preview_result())
+    first = window.source_preview.rendered_image.pixelColor(0, 0)
+    second = window.source_preview.rendered_image.pixelColor(8, 0)
+    assert first != second
+    window.source_preview.actual_size()
+    initial = window.source_preview.pixmap().size()
+    window.zoom_slider.setValue(200)
+    assert window.source_preview.pixmap().width() > initial.width()
+
+
+def test_comparison_mode_changes_observable_preview_layout(window):
+    window.accept_preview(_preview_result())
+    assert window.source_preview.isVisibleTo(window)
+    window.comparison_combo.setCurrentText("Split comparison")
+    assert window.comparison_mode == "split"
+    assert window.source_preview.isHidden()
+    assert window.result_preview.has_split_comparison
+    window.comparison_combo.setCurrentText("Side by side")
+    assert not window.source_preview.isHidden()
+
+
+def test_batch_summary_updates_counts_and_log(window):
+    job = FileJob(Path("a.png"), Path("out.png"), Path("a.png"))
+    summary = BatchSummary((
+        ProcessingResult(job, Outcome.SUCCESS, 0.1, warnings=("review",)),
+        ProcessingResult(job, Outcome.FAILED, 0.1, error="bad"),
+        ProcessingResult(job, Outcome.SKIPPED, 0.0),
+        ProcessingResult(job, Outcome.CANCELLED, 0.0),
+    ))
+    window._batch_complete(summary)
+    assert "Succeeded 1" in window.outcome_label.text()
+    assert "Failed 1" in window.outcome_label.text()
+    assert "Skipped 1" in window.outcome_label.text()
+    assert "Cancelled 1" in window.outcome_label.text()
+    assert "Flagged 1" in window.outcome_label.text()
+    assert "review" in window.log_view.toPlainText()

@@ -7,7 +7,7 @@ from enum import Enum, auto
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, Qt
-from PySide6.QtGui import QDragEnterEvent, QDropEvent, QPixmap
+from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
     QLineEdit, QMainWindow, QProgressBar, QPushButton, QScrollArea, QSlider,
@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from .config import load_config, settings_to_dict
-from .models import BackgroundMode, OverwritePolicy, ProcessingSettings, UpscaleMode
+from .models import BackgroundMode, Outcome, OverwritePolicy, ProcessingSettings, UpscaleMode
 from .scanner import discover_images, plan_jobs
 from .workers import BatchWorker, PreviewWorker, start_worker_thread
 
@@ -40,14 +40,49 @@ class PreviewPane(QLabel):
         self.setMinimumSize(280, 260)
         self.setScaledContents(False)
         self._pixmap = QPixmap()
+        self.rendered_image = QImage()
+        self.zoom_percent = 0
+        self.has_split_comparison = False
+
+    @staticmethod
+    def _checkerboard(width: int, height: int) -> QImage:
+        image = QImage(width, height, QImage.Format.Format_RGB32)
+        painter = QPainter(image)
+        colors = (QColor("#D2D2D2"), QColor("#FFFFFF"))
+        tile = 8
+        for y in range(0, height, tile):
+            for x in range(0, width, tile):
+                painter.fillRect(x, y, tile, tile, colors[(x // tile + y // tile) % 2])
+        painter.end()
+        return image
+
+    @classmethod
+    def _composite_transparency(cls, pixmap: QPixmap) -> QImage:
+        result = cls._checkerboard(pixmap.width(), pixmap.height())
+        painter = QPainter(result); painter.drawPixmap(0, 0, pixmap); painter.end()
+        return result
 
     def set_png(self, data: bytes) -> bool:
         pixmap = QPixmap()
         loaded = pixmap.loadFromData(QByteArray(data), "PNG")
         if loaded:
-            self._pixmap = pixmap
+            self.rendered_image = self._composite_transparency(pixmap)
+            self._pixmap = QPixmap.fromImage(self.rendered_image)
+            self.has_split_comparison = False
             self.fit()
         return loaded
+
+    def set_split(self, source: QImage, result: QImage) -> None:
+        if source.isNull() or result.isNull():
+            return
+        width, height = min(source.width(), result.width()), min(source.height(), result.height())
+        composite = QImage(width, height, QImage.Format.Format_RGB32)
+        painter = QPainter(composite)
+        painter.drawImage(0, 0, source, 0, 0, width // 2, height)
+        painter.drawImage(width // 2, 0, result, width // 2, 0, width - width // 2, height)
+        painter.setPen(QColor("#D8A85F")); painter.drawLine(width // 2, 0, width // 2, height); painter.end()
+        self.rendered_image = composite; self._pixmap = QPixmap.fromImage(composite)
+        self.has_split_comparison = True; self.fit()
 
     def fit(self) -> None:
         if not self._pixmap.isNull():
@@ -57,6 +92,14 @@ class PreviewPane(QLabel):
     def actual_size(self) -> None:
         if not self._pixmap.isNull():
             self.setPixmap(self._pixmap)
+
+    def zoom(self, percent: int) -> None:
+        if self._pixmap.isNull(): return
+        self.zoom_percent = percent
+        self.setPixmap(self._pixmap.scaled(max(1, self._pixmap.width() * percent // 100),
+                                            max(1, self._pixmap.height() * percent // 100),
+                                            Qt.AspectRatioMode.KeepAspectRatio,
+                                            Qt.TransformationMode.SmoothTransformation))
 
 
 class MainWindow(QMainWindow):
@@ -68,6 +111,8 @@ class MainWindow(QMainWindow):
         self.discovered_files: list[Path] = []
         self.preview_result = None
         self.approved_fingerprint = None
+        self._preflight_fingerprint = None
+        self.comparison_mode = "side_by_side"
         self._thread = None
         self._worker = None
         self._updating_controls = False
@@ -76,8 +121,9 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
         self._build_ui()
         self._load_stylesheet()
-        self.set_settings(load_config(self.config_path))
+        self.set_settings(load_config(self.config_path).strict_safe())
         self._connect_processing_controls()
+        self._strict_changed(self.strict_checkbox.isChecked())
         self._apply_state()
 
     def _build_ui(self) -> None:
@@ -131,8 +177,9 @@ class MainWindow(QMainWindow):
         right_layout.addWidget(self.preview_splitter, 1)
         controls = QHBoxLayout()
         self.fit_button = QPushButton("Fit"); self.actual_button = QPushButton("100%")
+        self.zoom_slider = self._slider(25, 400); self.zoom_slider.setValue(100); self.zoom_slider.setToolTip("Preview zoom percent")
         self.comparison_combo = QComboBox(); self.comparison_combo.addItems(["Side by side", "Split comparison"])
-        controls.addWidget(self.fit_button); controls.addWidget(self.actual_button); controls.addWidget(self.comparison_combo); controls.addStretch()
+        controls.addWidget(self.fit_button); controls.addWidget(self.actual_button); controls.addWidget(QLabel("Zoom")); controls.addWidget(self.zoom_slider); controls.addWidget(self.comparison_combo); controls.addStretch()
         right_layout.addLayout(controls)
         self.metadata_label = QLabel("No representative image selected")
         self.progress_bar = QProgressBar(); self.current_file_label = QLabel("Idle")
@@ -155,6 +202,8 @@ class MainWindow(QMainWindow):
         self.preflight_button.clicked.connect(self.start_preflight); self.approve_button.clicked.connect(self.approve_preview)
         self.start_button.clicked.connect(self.start_batch); self.cancel_button.clicked.connect(self.cancel_batch)
         self.fit_button.clicked.connect(self._fit_previews); self.actual_button.clicked.connect(self._actual_previews)
+        self.zoom_slider.valueChanged.connect(self._zoom_previews)
+        self.comparison_combo.currentIndexChanged.connect(self._comparison_changed)
 
     @staticmethod
     def _row(*widgets):
@@ -228,9 +277,13 @@ class MainWindow(QMainWindow):
         self._updating_controls = False; self.invalidate_approval()
 
     def accept_preview(self, result) -> None:
+        if self._preflight_fingerprint is not None and self._preflight_fingerprint != self._fingerprint():
+            self.preview_result = None; self._preflight_fingerprint = None
+            self.log_view.append("Preflight result was stale because settings changed; generate it again.")
+            self.state = UiState.READY_TO_PREFLIGHT; self._apply_state(); return
         self.preview_result = result; self.source_preview.set_png(result.source_png_bytes); self.result_preview.set_png(result.png_bytes)
         self.metadata_label.setText(f"Source {result.source_size[0]}×{result.source_size[1]}  Output {result.output_size[0]}×{result.output_size[1]}")
-        self.state = UiState.READY_TO_APPROVE; self._apply_state()
+        self._preflight_fingerprint = None; self.state = UiState.READY_TO_APPROVE; self._apply_state()
 
     def approve_preview(self) -> None:
         if self.state is UiState.READY_TO_APPROVE:
@@ -239,7 +292,7 @@ class MainWindow(QMainWindow):
     def start_preflight(self) -> None:
         source = self.representative_combo.currentData()
         if not source: return
-        self.state = UiState.PREFLIGHT_RUNNING; self._apply_state()
+        self._preflight_fingerprint = self._fingerprint(); self.state = UiState.PREFLIGHT_RUNNING; self._apply_state()
         worker = PreviewWorker(source, self.settings()); worker.succeeded.connect(self.accept_preview); worker.failed.connect(self._worker_failed)
         self._worker = worker; self._thread = start_worker_thread(worker)
 
@@ -260,7 +313,16 @@ class MainWindow(QMainWindow):
         self.progress_bar.setValue(update.current); self.current_file_label.setText(update.filename)
         self.timing_label.setText(f"Elapsed: {update.elapsed_seconds:.1f}s  Remaining: {update.eta_seconds:.1f}s")
 
-    def _batch_complete(self, _summary): self.state = UiState.COMPLETE; self._apply_state()
+    def _batch_complete(self, summary):
+        counts = {outcome: summary.count(outcome) for outcome in Outcome}
+        self.outcome_label.setText(
+            f"Succeeded {counts[Outcome.SUCCESS]}  Failed {counts[Outcome.FAILED]}  "
+            f"Skipped {counts[Outcome.SKIPPED]}  Cancelled {counts[Outcome.CANCELLED]}  Flagged {summary.flagged}"
+        )
+        for result in summary.results:
+            detail = result.error or "; ".join(result.warnings)
+            self.log_view.append(f"{result.outcome.value.title()}: {result.job.source.name}" + (f" — {detail}" if detail else ""))
+        self.state = UiState.COMPLETE; self._apply_state()
     def _worker_failed(self, message): self.log_view.append(f"Error: {message}"); self.state = UiState.READY_TO_PREFLIGHT if self.discovered_files else UiState.EMPTY; self._apply_state()
 
     def _apply_state(self):
@@ -276,6 +338,14 @@ class MainWindow(QMainWindow):
         if path: self.output_edit.setText(path); self._apply_state()
     def _fit_previews(self): self.source_preview.fit(); self.result_preview.fit()
     def _actual_previews(self): self.source_preview.actual_size(); self.result_preview.actual_size()
+    def _zoom_previews(self, percent): self.source_preview.zoom(percent); self.result_preview.zoom(percent)
+    def _comparison_changed(self, index):
+        if index == 1 and self.preview_result is not None:
+            self.comparison_mode = "split"; self.source_preview.hide()
+            self.result_preview.set_split(self.source_preview.rendered_image, self.result_preview.rendered_image)
+        else:
+            self.comparison_mode = "side_by_side"; self.source_preview.show()
+            if self.preview_result is not None: self.result_preview.set_png(self.preview_result.png_bytes)
     def dragEnterEvent(self, event: QDragEnterEvent):
         if event.mimeData().hasUrls() and any(Path(url.toLocalFile()).is_dir() for url in event.mimeData().urls()): event.acceptProposedAction()
     def dropEvent(self, event: QDropEvent):
