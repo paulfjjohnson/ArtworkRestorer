@@ -16,7 +16,7 @@ def test_invalid_config_fields_fall_back_individually(tmp_path):
     path.write_text('{"strict": false, "sharpen": "bad", "suffix": "_clean"}')
     loaded = load_config(path)
     assert loaded.strict is False
-    assert loaded.sharpen == 10
+    assert loaded.sharpen == 0
     assert loaded.suffix == "_clean"
 
 
@@ -40,6 +40,14 @@ def test_config_converts_enums_color_and_applies_strict_clamps(tmp_path):
     assert loaded.upscale is UpscaleMode.LANCZOS_4X
     assert loaded.overwrite is OverwritePolicy.APPEND_NUMBER
     assert loaded.sharpen == 20
+
+
+def test_config_clamps_extreme_tolerance_and_color_channels(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"color_tolerance": 999999, "solid_color": [-10, 999, 20]}))
+    loaded = load_config(path)
+    assert loaded.color_tolerance == 100
+    assert loaded.solid_color == (0, 255, 20)
 
 
 @pytest.mark.parametrize("suffix", ["../escape", r"bad\\name", "bad/name"])
@@ -70,3 +78,10 @@ def test_preset_store_protects_builtins_and_persists_user_presets(tmp_path):
         reloaded.delete("Gentle Cleanup")
     reloaded.delete("My Cleanup")
     assert "My Cleanup" not in reloaded.names()
+
+
+def test_all_builtin_presets_default_rgb_controls_off(tmp_path):
+    store = PresetStore(tmp_path / "presets.json")
+    for name in ("Strict Production", "Gentle Cleanup"):
+        value = store.get(name)
+        assert (value.artifact_reduction, value.denoise, value.sharpen, value.contrast) == (0, 0, 0, 0)

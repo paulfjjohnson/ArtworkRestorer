@@ -1,0 +1,89 @@
+# Consolidated Final Review Fix Report
+
+## Status
+
+Implemented all eight requested final-review fixes using regression-first tests. No rembg model downloads were attempted.
+
+## Root causes and RED/GREEN evidence
+
+1. **Strict RGB preservation** — `ProcessingSettings`, `config.json`, and built-in presets enabled RGB filtering by default.
+   - RED: default-control assertion and retained-pixel end-to-end PNG assertion failed (`artifact_reduction=10`, `sharpen=10`, retained RGB differed).
+   - GREEN: defaults/config/all built-ins now disable artifact reduction, denoise, sharpen, and contrast; byte-for-byte retained RGB test passes.
+2. **Session logging integration** — production entry points never constructed `SessionLogger`.
+   - RED: CLI log was absent and GUI had no `_start_session_logger`.
+   - GREEN: CLI and GUI create one logger per batch, log each progress result synchronously (which flushes), and close on completion, failure, cancellation completion, keyboard interrupt, and window close. GUI/CLI result-count tests pass.
+3. **Intra-batch destination collision** — `reserved` was consulted only for append-number.
+   - RED: flattened same-stem SKIP and OVERWRITE cases planned duplicate destinations.
+   - GREEN: both policies reject with an explicit `Intra-batch output collision`; append-number remains deterministic.
+4. **Recursion rescan** — checkbox was connected only to approval invalidation.
+   - RED: toggling recursion left the representative membership unchanged.
+   - GREEN: toggle rescans the current input and repopulates the representative list.
+5. **GUI close lifecycle** — no `closeEvent` existed.
+   - RED: close dispatched to the inherited Qt method and did not cancel/wait.
+   - GREEN: active batch cancellation is requested, active preview/batch threads are waited, timeout ignores close rather than destroying a running thread, and logger is closed.
+6. **Central validation** — `strict_safe` returned non-strict values untouched and omitted tolerance/color/suffix/enums/booleans.
+   - RED: malformed direct/config values survived, including tolerance `999999`.
+   - GREEN: every processing control is normalized centrally; strict/non-strict numeric limits, RGB channels, tolerance (0–100), suffix, enums, and booleans are safe.
+7. **Nested output rediscovery** — discovery had no exclusion boundary.
+   - RED: restored output was returned by recursive discovery.
+   - GREEN: optional resolved excluded subtree is honored and wired through GUI and CLI.
+8. **CLI spelling** — argparse accepted only `append_number` while README demonstrated `append-number`.
+   - RED: argparse returned code 2 for `append-number`.
+   - GREEN: both spellings map to the internal `append_number` enum; README's documented command is valid.
+
+## Commands and evidence
+
+Initial command-path check (environmental, not a product regression):
+
+```powershell
+$env:QT_QPA_PLATFORM='offscreen'; pytest -q ...
+```
+
+Result: `pytest` was not on PATH. All subsequent runs used the worktree virtual environment.
+
+Focused RED:
+
+```powershell
+$env:QT_QPA_PLATFORM='offscreen'; .\.venv\Scripts\python.exe -m pytest -q tests/test_models.py tests/test_processor.py::test_default_strict_processing_preserves_retained_rgb_byte_for_byte tests/test_scanner.py tests/test_cli.py::test_cli_accepts_hyphenated_append_number tests/test_cli.py::test_cli_logs_each_result_and_summary_count_matches tests/test_config.py::test_config_clamps_extreme_tolerance_and_color_channels tests/test_gui.py::test_recursion_change_rescans_current_input tests/test_gui.py::test_gui_progress_is_logged_live_and_closed_on_completion tests/test_gui.py::test_close_during_active_batch_cancels_and_waits
+```
+
+Result: `12 failed, 11 passed` for the expected missing behaviors.
+
+Focused GREEN (same command): `23 passed, 3 warnings`.
+
+First full-suite compatibility run:
+
+```powershell
+$env:QT_QPA_PLATFORM='offscreen'; .\.venv\Scripts\python.exe -m pytest -q
+```
+
+Result: `6 failed, 84 passed`; failures were stale test mocks lacking the new keyword argument and one old default expectation. Tests were updated to the new public behavior.
+
+Final fresh verification after the last lifecycle hardening change:
+
+```powershell
+$env:QT_QPA_PLATFORM='offscreen'; .\.venv\Scripts\python.exe -m pytest -q tests/test_models.py tests/test_config.py tests/test_processor.py::test_default_strict_processing_preserves_retained_rgb_byte_for_byte tests/test_scanner.py tests/test_cli.py::test_cli_accepts_hyphenated_append_number tests/test_cli.py::test_cli_logs_each_result_and_summary_count_matches tests/test_gui.py::test_recursion_change_rescans_current_input tests/test_gui.py::test_gui_progress_is_logged_live_and_closed_on_completion tests/test_gui.py::test_close_during_active_batch_cancels_and_waits; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; .\.venv\Scripts\python.exe -m pytest -q
+```
+
+Result: focused `32 passed, 3 warnings`; full suite `91 passed, 14 warnings`.
+
+## Files changed
+
+- `config.json`
+- `src/artwork_restorer/{models,config,scanner,cli,gui}.py`
+- `tests/test_{models,config,processor,scanner,cli,gui}.py`
+- `.superpowers/sdd/final-review-fix-report.md`
+
+## Self-review
+
+- Collision behavior is intentionally explicit rejection for SKIP/OVERWRITE, avoiding silent loss when two sources flatten to one name.
+- Logger writes remain live because `SessionLogger._write` flushes every JSONL record.
+- Close timeout does not force-quit or destroy a running `QThread`; the close is ignored if cleanup does not finish within 10 seconds.
+- Exclusion uses resolved path ancestry and works whether output is nested or separate.
+- Validation preserves the established non-strict 0–100 adjustment range while applying stricter strict-mode maxima.
+
+## Warnings / concerns
+
+- Pillow emits existing `mode`-parameter deprecation warnings (removal scheduled for Pillow 13); unrelated to these fixes.
+- Qt emits an environment font-directory warning in some focused runs; tests remain functional offscreen.
+- GUI close may wait up to 10 seconds for a currently executing atomic file operation; this is deliberate to avoid unsafe `QThread` destruction.

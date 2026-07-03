@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 
 from .config import load_config, PresetStore, settings_to_dict
 from .models import BackgroundMode, Outcome, OverwritePolicy, ProcessingSettings, UpscaleMode
+from .logging_utils import SessionLogger
 from .scanner import discover_images, plan_jobs
 from .workers import BatchWorker, PreviewWorker, start_worker_thread
 
@@ -116,6 +117,7 @@ class MainWindow(QMainWindow):
         self.comparison_mode = "side_by_side"
         self._thread = None
         self._worker = None
+        self._session_logger = None
         self._updating_controls = False
         self._log_entries = []
         self.preset_store = PresetStore(self.presets_path)
@@ -235,6 +237,7 @@ class MainWindow(QMainWindow):
             elif isinstance(control, QComboBox): control.currentIndexChanged.connect(self.invalidate_approval)
             else: control.textChanged.connect(self.invalidate_approval)
         self.strict_checkbox.toggled.connect(self._strict_changed)
+        self.recursive_checkbox.toggled.connect(self._recursion_changed)
         self.background_combo.currentIndexChanged.connect(self.mode_stack.setCurrentIndex)
 
     def settings(self) -> ProcessingSettings:
@@ -309,6 +312,10 @@ class MainWindow(QMainWindow):
         try:
             jobs = plan_jobs(Path(self.input_edit.text()), Path(self.output_edit.text()), self.discovered_files, self.settings())
         except Exception as exc: self._worker_failed(str(exc)); return
+        try:
+            self._start_session_logger()
+        except OSError as exc:
+            self._worker_failed(f"Could not create processing log: {exc}"); return
         self.state = UiState.BATCH_RUNNING; self._apply_state(); self.progress_bar.setRange(0, len(jobs))
         worker = BatchWorker(jobs, self.settings()); worker.progress.connect(self._batch_progress); worker.succeeded.connect(self._batch_complete)
         worker.failed.connect(self._worker_failed); self._worker = worker; self._thread = start_worker_thread(worker)
@@ -317,10 +324,12 @@ class MainWindow(QMainWindow):
         if isinstance(self._worker, BatchWorker): self._worker.cancel(); self.cancel_button.setEnabled(False)
 
     def _batch_progress(self, update):
+        if self._session_logger is not None: self._session_logger.log_result(update.result)
         self.progress_bar.setValue(update.current); self.current_file_label.setText(update.filename)
         self.timing_label.setText(f"Elapsed: {update.elapsed_seconds:.1f}s  Remaining: {update.eta_seconds:.1f}s")
 
     def _batch_complete(self, summary):
+        self._close_session_logger()
         counts = {outcome: summary.count(outcome) for outcome in Outcome}
         self.outcome_label.setText(
             f"Succeeded {counts[Outcome.SUCCESS]}  Failed {counts[Outcome.FAILED]}  "
@@ -336,7 +345,30 @@ class MainWindow(QMainWindow):
         self.state = UiState.COMPLETE; self._apply_state()
         self.completion_dialog = QMessageBox(QMessageBox.Icon.Information, "Batch Complete", self.outcome_label.text(), parent=self)
         self.completion_dialog.show()
-    def _worker_failed(self, message): self.log_view.append(f"Error: {message}"); self.state = UiState.READY_TO_PREFLIGHT if self.discovered_files else UiState.EMPTY; self._apply_state()
+    def _worker_failed(self, message): self._close_session_logger(); self.log_view.append(f"Error: {message}"); self.state = UiState.READY_TO_PREFLIGHT if self.discovered_files else UiState.EMPTY; self._apply_state()
+
+    def _start_session_logger(self):
+        self._close_session_logger()
+        self._session_logger = SessionLogger(Path(self.output_edit.text()), self.settings())
+
+    def _close_session_logger(self):
+        if self._session_logger is not None:
+            self._session_logger.close(); self._session_logger = None
+
+    def _recursion_changed(self, checked):
+        if self._updating_controls: return
+        root = Path(self.input_edit.text())
+        if root.is_dir():
+            output = Path(self.output_edit.text()) if self.output_edit.text() else None
+            self.set_discovered_files(discover_images(root, checked, excluded_subtree=output))
+
+    def closeEvent(self, event):
+        if self._thread is not None and self._thread.isRunning():
+            if self.state is UiState.BATCH_RUNNING and hasattr(self._worker, "cancel"):
+                self._worker.cancel()
+            if not self._thread.wait(10000):
+                event.ignore(); return
+        self._close_session_logger(); event.accept()
 
     def _apply_state(self):
         state = self.state; self.preflight_button.setEnabled(state in (UiState.READY_TO_PREFLIGHT, UiState.READY_TO_APPROVE, UiState.APPROVED, UiState.COMPLETE))
@@ -345,7 +377,7 @@ class MainWindow(QMainWindow):
 
     def _choose_input(self):
         path = QFileDialog.getExistingDirectory(self, "Choose input folder")
-        if path: self.input_edit.setText(path); self.set_discovered_files(discover_images(Path(path), self.recursive_checkbox.isChecked()))
+        if path: self.input_edit.setText(path); self.set_discovered_files(discover_images(Path(path), self.recursive_checkbox.isChecked(), excluded_subtree=Path(self.output_edit.text()) if self.output_edit.text() else None))
     def _choose_output(self):
         path = QFileDialog.getExistingDirectory(self, "Choose output folder")
         if path: self.output_edit.setText(path); self._apply_state()
@@ -392,7 +424,7 @@ class MainWindow(QMainWindow):
     def dropEvent(self, event: QDropEvent):
         for url in event.mimeData().urls():
             path = Path(url.toLocalFile())
-            if path.is_dir(): self.input_edit.setText(str(path)); self.set_discovered_files(discover_images(path, self.recursive_checkbox.isChecked())); break
+            if path.is_dir(): self.input_edit.setText(str(path)); self.set_discovered_files(discover_images(path, self.recursive_checkbox.isChecked(), excluded_subtree=Path(self.output_edit.text()) if self.output_edit.text() else None)); break
     def _load_stylesheet(self):
         path = Path(__file__).with_name("styles.qss")
         if path.exists(): self.setStyleSheet(path.read_text(encoding="utf-8"))

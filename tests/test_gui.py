@@ -178,3 +178,41 @@ def test_completion_dialog_and_log_filter(window, monkeypatch):
     assert all(word in window.completion_dialog.text() for word in ("Succeeded 1", "Failed 1", "Skipped 1", "Cancelled 1", "Flagged 1"))
     window.log_filter_combo.setCurrentText("Errors")
     assert "bad" in window.log_view.toPlainText() and "review" not in window.log_view.toPlainText()
+
+
+def test_recursion_change_rescans_current_input(window, tmp_path):
+    top = tmp_path / "top.png"; top.write_bytes(b"x")
+    nested = tmp_path / "nested"; nested.mkdir(); child = nested / "child.png"; child.write_bytes(b"x")
+    window.input_edit.setText(str(tmp_path)); window.set_discovered_files([top])
+    window.recursive_checkbox.setChecked(True)
+    assert window.discovered_files == [child, top] or window.discovered_files == [top, child]
+
+
+def test_gui_progress_is_logged_live_and_closed_on_completion(window, tmp_path):
+    window.output_edit.setText(str(tmp_path / "out")); window._start_session_logger()
+    job = FileJob(tmp_path / "a.png", tmp_path / "out" / "a.png", Path("a.png"))
+    result = ProcessingResult(job, Outcome.SUCCESS, 0)
+    from artwork_restorer.batch import ProgressUpdate
+    window._batch_progress(ProgressUpdate(1, 1, "a.png", 0, 0, result))
+    window._batch_complete(BatchSummary((result,)))
+    import json
+    records = [json.loads(line) for line in (tmp_path / "out" / "processing.log").read_text().splitlines()]
+    assert sum(record["type"] == "result" for record in records) == 1
+    assert window._session_logger is None
+
+
+def test_close_during_active_batch_cancels_and_waits(window):
+    class Worker:
+        cancelled = False
+        def cancel(self): self.cancelled = True
+    class Thread:
+        def isRunning(self): return True
+        def quit(self): raise AssertionError("must not forcibly quit running worker")
+        def wait(self, timeout): self.timeout = timeout; return True
+    class Event:
+        accepted = False
+        def accept(self): self.accepted = True
+    worker, thread, event = Worker(), Thread(), Event()
+    window._worker, window._thread, window.state = worker, thread, UiState.BATCH_RUNNING
+    window.closeEvent(event)
+    assert worker.cancelled and event.accepted and thread.timeout > 0

@@ -91,6 +91,16 @@ def test_preview_returns_png_without_writing_and_preserves_dimensions(tmp_path):
     assert result.output_size == (9, 7)
 
 
+def test_default_strict_processing_preserves_retained_rgb_byte_for_byte(tmp_path):
+    source = tmp_path / "source.png"
+    rgb = np.arange(12 * 16 * 3, dtype=np.uint8).reshape(12, 16, 3)
+    Image.fromarray(rgb, "RGB").save(source)
+    result = render_preview(source, ProcessingSettings(), _automatic(np.full((12, 16), 255, np.uint8)))
+    with Image.open(BytesIO(result.png_bytes)) as output:
+        actual = np.asarray(output.convert("RGBA"))
+    assert np.array_equal(actual[..., :3][actual[..., 3] > 0], rgb[actual[..., 3] > 0])
+
+
 def test_warns_when_retained_foreground_is_under_one_percent(tmp_path):
     source = _write_image(tmp_path / "source.png", size=(100, 100))
     alpha = np.zeros((100, 100), dtype=np.uint8)

@@ -9,11 +9,13 @@ from .models import FileJob, OverwritePolicy, ProcessingSettings
 SUPPORTED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 
 
-def discover_images(root: Path, recursive: bool) -> list[Path]:
+def discover_images(root: Path, recursive: bool, excluded_subtree: Path | None = None) -> list[Path]:
     root = Path(root)
+    excluded = Path(excluded_subtree).resolve() if excluded_subtree is not None else None
     iterator = root.rglob("*") if recursive else root.iterdir()
     return sorted(
-        (path for path in iterator if path.is_file() and path.suffix.lower() in SUPPORTED_EXTENSIONS),
+        (path for path in iterator if path.is_file() and path.suffix.lower() in SUPPORTED_EXTENSIONS
+         and (excluded is None or not path.resolve().is_relative_to(excluded))),
         key=lambda path: str(path).casefold(),
     )
 
@@ -50,6 +52,8 @@ def plan_jobs(
             raise ValueError(f"Planned destination escapes output root: {destination}")
         if source_key == destination_key:
             raise ValueError(f"Output destination cannot equal source path: {source}")
+        if destination_key in reserved:
+            raise ValueError(f"Intra-batch output collision: {destination}")
         reserved.add(destination_key)
         jobs.append(FileJob(source=source, destination=destination, relative_path=relative))
     return jobs

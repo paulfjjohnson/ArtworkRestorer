@@ -21,6 +21,12 @@ def test_recursive_discovery_includes_supported_nested_files(tmp_path):
     assert discover_images(tmp_path, True) == [nested / "art.JPEG"]
 
 
+def test_recursive_discovery_excludes_nested_output_subtree(tmp_path):
+    source = tmp_path / "source.png"; source.write_bytes(b"x")
+    output = tmp_path / "restored"; output.mkdir(); (output / "source_restored.png").write_bytes(b"x")
+    assert discover_images(tmp_path, True, excluded_subtree=output) == [source]
+
+
 def test_recursive_job_preserves_structure(tmp_path):
     source = tmp_path / "in" / "team" / "shirt.jpg"
     source.parent.mkdir(parents=True)
@@ -50,6 +56,14 @@ def test_append_number_avoids_existing_and_planned_collisions(tmp_path):
     assert [job.destination.name for job in jobs] == [
         "shirt_restored_2.png", "shirt_restored_3.png"
     ]
+
+
+@pytest.mark.parametrize("policy", [OverwritePolicy.SKIP, OverwritePolicy.OVERWRITE])
+def test_flattened_same_stem_collision_is_rejected(policy, tmp_path):
+    files = [tmp_path / "in" / "a" / "shirt.jpg", tmp_path / "in" / "b" / "shirt.png"]
+    with pytest.raises(ValueError, match="collision"):
+        plan_jobs(tmp_path / "in", tmp_path / "out", files,
+                  ProcessingSettings(preserve_structure=False, overwrite=policy))
 
 
 def test_plan_jobs_rejects_source_as_destination(tmp_path):

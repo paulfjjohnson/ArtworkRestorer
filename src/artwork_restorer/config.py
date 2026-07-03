@@ -66,7 +66,7 @@ def _settings_from_mapping(payload: object) -> ProcessingSettings:
                 if not (
                     isinstance(candidate, (list, tuple))
                     and len(candidate) == 3
-                    and all(type(channel) is int and 0 <= channel <= 255 for channel in candidate)
+                    and all(type(channel) is int for channel in candidate)
                 ):
                     continue
                 candidate = tuple(candidate)
@@ -101,7 +101,7 @@ class PresetStore:
     BUILTINS = {
         "Strict Production": ProcessingSettings(),
         "Gentle Cleanup": ProcessingSettings(
-            edge_cleanup=5, halo_removal=3, artifact_reduction=5, sharpen=5
+            edge_cleanup=5, halo_removal=3
         ),
     }
 
